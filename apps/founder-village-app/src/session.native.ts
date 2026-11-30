@@ -1,13 +1,18 @@
 import {
+  authorizationOptions,
+  createSessionStore,
+  exchangeTokens,
   hasOidc,
   parseRuntimeConfig,
+  parseSession,
+  sessionSubject,
+  type AuthOptions,
   type BrowserSession,
   type RuntimeConfig,
 } from "@founder-village/frontend-platform";
 import {
   AuthRequest,
   CodeChallengeMethod,
-  exchangeCodeAsync,
   ResponseType,
 } from "expo-auth-session";
 import { randomUUID } from "expo-crypto";
@@ -20,6 +25,15 @@ const redirectUri = "com.foundervillage.app://auth/callback";
 const persistence = {
   keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
 };
+const sessions = createSessionStore({
+  read: async () =>
+    parseSession(await SecureStore.getItemAsync(key, persistence)),
+  write: (session) =>
+    session
+      ? SecureStore.setItemAsync(key, JSON.stringify(session), persistence)
+      : SecureStore.deleteItemAsync(key, persistence),
+});
+export const currentSession = sessions.current;
 
 export const initialScreen = (): Screen => "home";
 export const watchScreen = (
@@ -43,33 +57,20 @@ export function getConfig() {
 }
 
 export async function restoreSession(
-  _config: RuntimeConfig,
-): Promise<BrowserSession | undefined> {
-  const raw = await SecureStore.getItemAsync(key, persistence);
-  if (raw) {
-    try {
-      const session = JSON.parse(raw) as Partial<BrowserSession>;
-      if (
-        typeof session.accessToken === "string" &&
-        session.accessToken.length > 0 &&
-        session.accessToken.length <= 12000 &&
-        typeof session.expiresAt === "number" &&
-        session.expiresAt > Date.now() + 5000
-      )
-        return {
-          accessToken: session.accessToken,
-          expiresAt: session.expiresAt,
-        };
-    } catch {
-      // A corrupt local session can be replaced by a fresh sign-in.
-    }
-    await signOut();
+  config: RuntimeConfig,
+  _locale: AuthOptions["locale"],
+): Promise<{ session?: BrowserSession; linkFailed?: boolean }> {
+  try {
+    return { session: await sessions.current(config) };
+  } catch {
+    return { session: await sessions.read() };
   }
 }
 
 export async function signIn(
   config: RuntimeConfig,
   _screen: Screen,
+  options: AuthOptions,
 ): Promise<BrowserSession | undefined> {
   if (!hasOidc(config)) throw new Error("Sign-in is not configured.");
   const discovery = {
@@ -83,7 +84,7 @@ export async function signIn(
     scopes: ["openid", "profile", "email"],
     usePKCE: true,
     codeChallengeMethod: CodeChallengeMethod.S256,
-    extraParams: config.audience ? { audience: config.audience } : {},
+    extraParams: authorizationOptions(config, options),
   });
   const response = await request.promptAsync(discovery);
   if (response.type === "cancel" || response.type === "dismiss")
@@ -92,40 +93,31 @@ export async function signIn(
     response.type !== "success" ||
     response.params.state !== request.state ||
     !response.params.code ||
-    !request.codeVerifier
+    !request.codeVerifier ||
+    (options.link && response.params.kc_action_status !== "success")
   ) {
     throw new Error("Sign-in could not be completed.");
   }
-  const token = await exchangeCodeAsync(
-    {
-      clientId: config.clientId,
-      redirectUri,
+  const session = await exchangeTokens(
+    config,
+    new URLSearchParams({
+      grant_type: "authorization_code",
+      redirect_uri: redirectUri,
       code: response.params.code,
-      extraParams: { code_verifier: request.codeVerifier },
-    },
-    discovery,
+      code_verifier: request.codeVerifier,
+    }),
   );
   if (
-    !token.accessToken ||
-    token.accessToken.length > 12000 ||
-    !token.expiresIn ||
-    !Number.isFinite(token.expiresIn) ||
-    token.expiresIn < 60 ||
-    token.expiresIn > 7200
+    !session ||
+    (options.link && sessionSubject(session) !== options.link.subject)
   ) {
     throw new Error("Sign-in returned an invalid session.");
   }
-  const session = {
-    accessToken: token.accessToken,
-    expiresAt: Date.now() + token.expiresIn * 1000,
-  };
-  await SecureStore.setItemAsync(key, JSON.stringify(session), persistence);
+  await sessions.replace(session);
   return session;
 }
 
-export function signOut() {
-  return SecureStore.deleteItemAsync(key, persistence);
-}
+export const signOut = sessions.end;
 
 export async function openExternal(url: string) {
   await Linking.openURL(url);

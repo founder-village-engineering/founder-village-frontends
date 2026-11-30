@@ -97,7 +97,7 @@ async function check(
     assert.deepEqual(statuses, [401, 401, 401]);
 
     phase = "member sign-in and Keycloak login form";
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.getByRole("button", { name: /^(Entrar|Sign in)$/ }).click();
     await verifySignIn(page, origin, settings);
 
     if (origin === "https://foundervillage.org") {

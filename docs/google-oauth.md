@@ -11,7 +11,7 @@ Replace the example project ID and URL with the approved project ID and exact Go
 ```sh
 npm run google:oauth -- plan --app founder-village-app \
   --project example-fv-oauth-prod --tier production \
-  --redirect-uri https://identity.example.com/google/callback
+  --redirect-uri https://auth.foundervillage.org/realms/founder-village/broker/google/endpoint
 ```
 
 Use a separate project and broker callback for development. `--tier development` prints the manifest’s local frontend settings and accepts either a public HTTPS broker URL or a loopback callback. Register the printed browser origins and `/auth/callback` URLs with the broker's public OIDC client. Leave **Authorized JavaScript origins** blank on the Google client for this server-side flow. [Google production requirements](https://developers.google.com/identity/protocols/oauth2/production-readiness/policy-compliance) · [Google Web client fields](https://support.google.com/cloud/answer/15549257)
@@ -37,8 +37,8 @@ For a new project, add `--create --parent organizations/123456789` using the app
 ```sh
 npm run google:oauth -- verify-client --app founder-village-app \
   --project example-fv-oauth-prod --tier production \
-  --redirect-uri https://identity.example.com/google/callback \
+  --redirect-uri https://auth.foundervillage.org/realms/founder-village/broker/google/endpoint \
   --credentials "$credential_file"
 ```
 
-The check validates the downloaded Web application record and exact callback set. Store the Google client ID and secret in the approved Founder Village Vaultwarden collection and configure them on the broker's Google connection. Supply the broker-issued public client ID and endpoints to the Pages release workflow. Verify sign-in through the broker on the intended frontend origins. [Pages OIDC configuration](pages-release.md#prerequisites)
+The check validates the downloaded Web application record and exact callback set. Store the Google client ID and secret in the approved Founder Village Vaultwarden binding as `FV_GOOGLE_CLIENT_ID` and `FV_GOOGLE_CLIENT_SECRET`. The runtime's `npm run identity:theme:deploy` command applies those fields to Keycloak. Supply the broker-issued public client ID and endpoints to the Pages release workflow. Verify sign-in through the broker on the intended frontend origins. [Pages OIDC configuration](pages-release.md#prerequisites)

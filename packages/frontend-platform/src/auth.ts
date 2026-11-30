@@ -1,8 +1,16 @@
 import { hasOidc, type RuntimeConfig } from "./config.ts";
+import {
+  exchangeTokens,
+  parseSession,
+  sessionSubject,
+  type BrowserSession,
+} from "./tokens.ts";
+export type { BrowserSession } from "./tokens.ts";
 
-export type BrowserSession = {
-  accessToken: string;
-  expiresAt: number;
+export type MemberProvider = "google" | "solana";
+export type AuthOptions = {
+  locale?: "pt-BR" | "en";
+  link?: { provider: MemberProvider; subject: string };
 };
 
 const sessionKey = "founder-village.session.v1";
@@ -31,26 +39,19 @@ async function challenge(verifier: string): Promise<string> {
   );
 }
 
-export function loadSession(): BrowserSession | undefined {
-  const raw = sessionStorage.getItem(sessionKey);
-  if (!raw) return undefined;
-  try {
-    const value = JSON.parse(raw) as Partial<BrowserSession>;
-    if (
-      typeof value.accessToken !== "string" ||
-      !value.accessToken ||
-      value.accessToken.length > 16_384 ||
-      typeof value.expiresAt !== "number" ||
-      value.expiresAt <= Date.now() + 5_000
-    ) {
-      clearSession();
-      return undefined;
-    }
-    return { accessToken: value.accessToken, expiresAt: value.expiresAt };
-  } catch {
-    clearSession();
-    return undefined;
-  }
+export function readBrowserSession() {
+  return parseSession(sessionStorage.getItem(sessionKey));
+}
+
+export function writeBrowserSession(session?: BrowserSession) {
+  if (session) sessionStorage.setItem(sessionKey, JSON.stringify(session));
+  else sessionStorage.removeItem(sessionKey);
+}
+
+export function loadSession() {
+  const value = readBrowserSession();
+  if (value && value.expiresAt > Date.now() + 5_000) return value;
+  if (!value?.refresh) writeBrowserSession();
 }
 
 export function saveDevelopmentSession(accessToken: string, ttlSeconds = 3600) {
@@ -60,23 +61,41 @@ export function saveDevelopmentSession(accessToken: string, ttlSeconds = 3600) {
     accessToken,
     expiresAt: Date.now() + Math.min(Math.max(ttlSeconds, 60), 7200) * 1000,
   };
-  sessionStorage.setItem(sessionKey, JSON.stringify(session));
+  writeBrowserSession(session);
   return session;
 }
 
 export function clearSession(): void {
-  sessionStorage.removeItem(sessionKey);
+  writeBrowserSession();
+  clearSignIn();
+}
+
+export function clearSignIn() {
   sessionStorage.removeItem(transactionKey);
 }
 
-export async function beginSignIn(config: RuntimeConfig): Promise<void> {
+export function authorizationOptions(
+  config: RuntimeConfig,
+  options: AuthOptions,
+) {
+  const values: Record<string, string> = {};
+  if (config.audience) values.audience = config.audience;
+  if (options.locale) values.ui_locales = options.locale;
+  if (options.link) values.kc_action = `idp_link:${options.link.provider}`;
+  return values;
+}
+
+export async function beginSignIn(
+  config: RuntimeConfig,
+  options: AuthOptions = {},
+): Promise<void> {
   if (!hasOidc(config)) throw new Error("Sign-in is not configured.");
   const verifier = randomValue(64);
   const state = randomValue();
   const redirectUri = `${window.location.origin}/auth/callback`;
   sessionStorage.setItem(
     transactionKey,
-    JSON.stringify({ verifier, state, redirectUri }),
+    JSON.stringify({ verifier, state, redirectUri, link: options.link }),
   );
   const url = new URL(config.authorizationEndpoint);
   url.searchParams.set("response_type", "code");
@@ -86,67 +105,65 @@ export async function beginSignIn(config: RuntimeConfig): Promise<void> {
   url.searchParams.set("state", state);
   url.searchParams.set("code_challenge", await challenge(verifier));
   url.searchParams.set("code_challenge_method", "S256");
-  if (config.audience) url.searchParams.set("audience", config.audience);
+  for (const [name, value] of Object.entries(
+    authorizationOptions(config, options),
+  ))
+    url.searchParams.set(name, value);
   window.location.assign(url);
 }
 
 export async function completeSignIn(
   config: RuntimeConfig,
-  fetcher: typeof fetch = globalThis.fetch.bind(globalThis),
+  fetcher?: typeof fetch,
+  persist = true,
 ): Promise<BrowserSession | undefined> {
   const current = new URL(window.location.href);
   const code = current.searchParams.get("code");
   const state = current.searchParams.get("state");
-  if (!code && !state) return loadSession();
-  if (!hasOidc(config) || !code || !state)
-    throw new Error("Sign-in response is incomplete.");
+  if (!code && !state && !current.searchParams.has("error"))
+    return loadSession();
   const raw = sessionStorage.getItem(transactionKey);
-  sessionStorage.removeItem(transactionKey);
+  clearSignIn();
   if (!raw) throw new Error("Sign-in transaction expired.");
   const transaction = JSON.parse(raw) as {
     verifier?: unknown;
     state?: unknown;
     redirectUri?: unknown;
+    link?: AuthOptions["link"];
   };
   if (
+    !code ||
+    !state ||
     transaction.state !== state ||
     typeof transaction.verifier !== "string" ||
     typeof transaction.redirectUri !== "string"
   )
     throw new Error("Sign-in state did not match.");
-  const body = new URLSearchParams({
-    grant_type: "authorization_code",
-    code,
-    client_id: config.clientId,
-    redirect_uri: transaction.redirectUri,
-    code_verifier: transaction.verifier,
-  });
-  const response = await fetcher(config.tokenEndpoint, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body,
-    credentials: "omit",
-    cache: "no-store",
-    redirect: "error",
-  });
-  const text = await response.text();
-  if (!response.ok || text.length > 64_000)
-    throw new Error("Sign-in token exchange failed.");
-  const payload = JSON.parse(text) as Record<string, unknown>;
   if (
-    typeof payload.access_token !== "string" ||
-    !payload.access_token ||
-    payload.access_token.length > 16_384 ||
-    typeof payload.expires_in !== "number" ||
-    payload.expires_in < 60 ||
-    payload.expires_in > 7200
+    transaction.link &&
+    current.searchParams.get("kc_action_status") !== "success"
   )
-    throw new Error("Sign-in token response was invalid.");
-  const session = {
-    accessToken: payload.access_token,
-    expiresAt: Date.now() + payload.expires_in * 1000,
-  };
-  sessionStorage.setItem(sessionKey, JSON.stringify(session));
-  history.replaceState({}, "", "/");
+    throw new Error("Account linking was not completed.");
+  const session = await exchangeTokens(
+    config,
+    new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: transaction.redirectUri,
+      code_verifier: transaction.verifier,
+    }),
+    fetcher,
+  );
+  if (
+    !session ||
+    (transaction.link && sessionSubject(session) !== transaction.link.subject)
+  )
+    throw new Error(
+      "Sign-in returned a different account or an invalid session.",
+    );
+  if (persist) {
+    writeBrowserSession(session);
+    history.replaceState({}, "", "/");
+  }
   return session;
 }

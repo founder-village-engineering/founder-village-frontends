@@ -16,11 +16,20 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
-import type {
-  BrowserSession,
-  RuntimeConfig,
+import {
+  RuntimeRequestError,
+  sessionSubject,
+  type BrowserSession,
+  type MemberProvider,
+  type RuntimeConfig,
 } from "@founder-village/frontend-platform";
-import { createRequester, memberApi, type Requester } from "./api";
+import { AccountSettings } from "./AccountSettings";
+import {
+  createRequester,
+  memberApi,
+  type AuthorizedRequest,
+  type Requester,
+} from "./api";
 import { communityArtwork } from "./art";
 import { Directory } from "./Directory";
 import {
@@ -32,11 +41,14 @@ import {
 } from "./feature-ui";
 import type { Profile } from "./generated/contracts/members";
 import { ProfileScreen } from "./Profile";
+import { applyLocale, readLocale, writeLocale } from "./locale";
+import { memberCopy, type Locale, type MemberCopy } from "./member-copy";
 import { useResource } from "./requests";
 import { screenNames, type Screen } from "./screens";
 import {
   canSignIn,
   checkoutReturned,
+  currentSession,
   getConfig,
   initialScreen,
   restoreSession,
@@ -56,7 +68,10 @@ const Deliveries = lazy(() => import("./Deliveries"));
 const Engineering = lazy(() => import("./Engineering"));
 const Chats = lazy(() => import("./Chats"));
 
-const descriptions: Record<Exclude<Screen, "home" | "profile">, string> = {
+const descriptions: Record<
+  Exclude<Screen, "home" | "profile" | "settings">,
+  string
+> = {
   directory: "Find other members and connect on WhatsApp.",
   membership: "See your plan, upgrade, and track payments.",
   deliveries: "Log iFood and 99Food orders and see your delivery history.",
@@ -76,10 +91,14 @@ function Header({
   sections,
   navigate,
   sessionAction,
+  language,
+  setLanguage,
 }: {
   screen: Screen;
   sections?: Screen[];
   navigate: Navigate;
+  language: Locale;
+  setLanguage: (locale: Locale) => void;
   sessionAction?: {
     label: string;
     run: () => void;
@@ -88,12 +107,13 @@ function Header({
   };
 }) {
   const { width } = useWindowDimensions();
-  const compact = width < 1100;
+  const compact = width < 1200;
   const [open, setOpen] = useState(false);
+  const copy = memberCopy[language];
   const menu = sections && (
     <View
       accessibilityRole="navigation"
-      accessibilityLabel="App navigation"
+      accessibilityLabel={copy.navigation}
       style={[styles.nav, compact && styles.navMobile]}
     >
       {sections.map((id) => (
@@ -117,7 +137,7 @@ function Header({
           }}
         >
           <Text style={[styles.navText, screen === id && styles.navActiveText]}>
-            {screenNames[id]}
+            {copy.nav[id]}
           </Text>
         </Pressable>
       ))}
@@ -132,7 +152,7 @@ function Header({
         {compact && sections ? (
           <Button
             variant="quiet"
-            label={open ? "Close menu" : "Menu"}
+            label={open ? copy.closeMenu : copy.menu}
             expanded={open}
             onPress={() => setOpen(!open)}
           />
@@ -156,12 +176,50 @@ function Header({
               <Button
                 variant="quiet"
                 label={sessionAction.label}
+                busy={sessionAction.busy}
+                disabled={sessionAction.disabled}
                 onPress={sessionAction.run}
               />
             </View>
           )}
         </View>
       )}
+      <View
+        style={[styles.wrap, styles.languageRow, compact && styles.compactWrap]}
+      >
+        {(
+          [
+            ["pt-BR", "Português (Brasil)"],
+            ["en", "English"],
+          ] as const
+        ).map(([locale, label]) => (
+          <Pressable
+            key={locale}
+            accessibilityRole="button"
+            {...(Platform.OS === "web"
+              ? { "aria-pressed": language === locale, lang: locale }
+              : {})}
+            accessibilityLanguage={locale}
+            accessibilityState={{
+              selected: Platform.OS === "web" ? undefined : language === locale,
+            }}
+            onPress={() => setLanguage(locale)}
+            style={[
+              styles.languageButton,
+              language === locale && styles.navActive,
+            ]}
+          >
+            <Text
+              style={[
+                styles.navText,
+                language === locale && styles.navActiveText,
+              ]}
+            >
+              {label}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
     </View>
   );
 }
@@ -192,8 +250,14 @@ function Village() {
   const activeSession = useRef<BrowserSession | undefined>(undefined);
   const [restoring, setRestoring] = useState(true);
   const [signingIn, setSigningIn] = useState(false);
-  const [error, setError] = useState("");
+  const [language, setLanguage] = useState<Locale>("pt-BR");
+  const copy = memberCopy[language];
+  const [error, setError] = useState<
+    "signInFailed" | "sessionExpired" | "signOutFailed"
+  >();
   const [notice, setNotice] = useState("");
+  const [linkFailed, setLinkFailed] = useState(false);
+  const [linkRevision, setLinkRevision] = useState(0);
 
   const acceptSession = useCallback((value: BrowserSession | undefined) => {
     activeSession.current = value;
@@ -202,16 +266,20 @@ function Village() {
 
   useEffect(() => {
     let active = true;
-    if (!config) {
-      setRestoring(false);
-      return;
-    }
-    void restoreSession(config)
-      .then((value) => {
-        if (active) acceptSession(value);
+    void readLocale()
+      .catch((): Locale => "pt-BR")
+      .then(async (preferred) => {
+        if (!active) return;
+        setLanguage(preferred);
+        if (!config) return;
+        const result = await restoreSession(config, preferred);
+        if (active) {
+          acceptSession(result.session);
+          setLinkFailed(Boolean(result.linkFailed));
+        }
       })
       .catch(() => {
-        if (active) setError("Sign-in could not be completed. Try again.");
+        if (active) setError("signInFailed");
       })
       .finally(() => {
         if (active) setRestoring(false);
@@ -220,6 +288,13 @@ function Village() {
       active = false;
     };
   }, [config, acceptSession]);
+
+  useEffect(() => applyLocale(language), [language]);
+
+  function changeLanguage(locale: Locale) {
+    setLanguage(locale);
+    void writeLocale(locale).catch(() => {});
+  }
 
   useEffect(
     () =>
@@ -232,32 +307,70 @@ function Village() {
   );
 
   const leave = useCallback(
-    async (message = "", reason = "") => {
+    async (message = "", reason?: "sessionExpired") => {
       acceptSession(undefined);
       setNotice(message);
       setError(reason);
+      setLinkFailed(false);
+      setSigningIn(true);
       try {
-        await signOut();
+        await signOut(reason ? undefined : config);
       } catch {
-        setError("Could not clear the saved session. Reload to try again.");
+        setError("signOutFailed");
+      } finally {
+        setSigningIn(false);
       }
     },
-    [acceptSession],
+    [acceptSession, config],
   );
 
-  const expire = useCallback(() => {
-    if (activeSession.current === session)
-      void leave("", "Your session expired. Sign in again.");
-  }, [leave, session]);
-
-  useEffect(() => {
-    if (!session) return;
-    const timer = setTimeout(
-      expire,
-      Math.max(0, session.expiresAt - Date.now()),
-    );
-    return () => clearTimeout(timer);
-  }, [session, expire]);
+  const authorize = useCallback<AuthorizedRequest>(
+    async (work, signal) => {
+      const owner = activeSession.current;
+      const get = async (rejected?: string) => {
+        if (
+          !config ||
+          !owner ||
+          owner !== activeSession.current ||
+          signal?.aborted
+        )
+          throw new RuntimeRequestError(401);
+        const session = await currentSession(config, rejected);
+        if (owner !== activeSession.current || signal?.aborted)
+          throw new RuntimeRequestError(401);
+        if (!session) {
+          void leave("", "sessionExpired");
+          throw new RuntimeRequestError(401);
+        }
+        return session;
+      };
+      const first = await get();
+      try {
+        return await work(first);
+      } catch (error) {
+        if (
+          !(error instanceof RuntimeRequestError) ||
+          error.status !== 401 ||
+          signal?.aborted
+        )
+          throw error;
+      }
+      const renewed = await get(first.accessToken);
+      try {
+        return await work(renewed);
+      } catch (error) {
+        if (
+          error instanceof RuntimeRequestError &&
+          error.status === 401 &&
+          !signal?.aborted &&
+          owner === activeSession.current
+        )
+          void leave("", "sessionExpired");
+        throw error;
+      }
+    },
+    [config, leave],
+  );
 
   const navigate = useCallback<Navigate>((next) => {
     setScreen(next);
@@ -270,16 +383,40 @@ function Village() {
   async function login(next = screen) {
     if (!config || !configured || signingIn) return;
     setSigningIn(true);
-    setError("");
+    setError(undefined);
     setNotice("");
     try {
-      const value = await signIn(config, next);
+      const value = await signIn(config, next, { locale: language });
       if (value) {
         acceptSession(value);
         if (!deletionIntent) navigate(next);
       }
     } catch {
-      setError("Sign-in could not be completed. Try again.");
+      setError("signInFailed");
+    } finally {
+      setSigningIn(false);
+    }
+  }
+
+  async function connect(provider: MemberProvider) {
+    if (!config || !configured || !session || signingIn) return;
+    setSigningIn(true);
+    setLinkFailed(false);
+    try {
+      const subject = await authorize(async (current) =>
+        sessionSubject(current),
+      );
+      if (!subject) throw new Error("Account could not be identified.");
+      const updated = await signIn(config, "settings", {
+        locale: language,
+        link: { provider, subject },
+      });
+      if (updated) {
+        acceptSession(updated);
+        setLinkRevision((value) => value + 1);
+      }
+    } catch {
+      setLinkFailed(true);
     } finally {
       setSigningIn(false);
     }
@@ -289,15 +426,20 @@ function Village() {
     return (
       <SignedIn
         config={config}
-        session={session}
         screen={screen}
         navigate={navigate}
-        expire={expire}
+        authorize={authorize}
         leave={leave}
         deletionIntent={deletionIntent}
         returning={returning}
         compact={compact}
         wide={wide}
+        language={language}
+        setLanguage={changeLanguage}
+        connect={(provider) => void connect(provider)}
+        linkFailed={linkFailed}
+        linkRevision={linkRevision}
+        signingIn={signingIn}
       />
     );
   }
@@ -307,11 +449,13 @@ function Village() {
       <Header
         screen={screen}
         navigate={navigate}
+        language={language}
+        setLanguage={changeLanguage}
         sessionAction={
           restoring
             ? undefined
             : {
-                label: "Sign in",
+                label: copy.signIn,
                 run: () => void login(),
                 busy: signingIn,
                 disabled: !configured,
@@ -320,7 +464,7 @@ function Village() {
       />
       {restoring ? (
         <View style={styles.center}>
-          <Loading>Opening Founder Village…</Loading>
+          <Loading>{copy.opening}</Loading>
         </View>
       ) : (
         <ScrollView
@@ -341,35 +485,31 @@ function Village() {
             }
             title={
               deletionIntent ? (
-                "Delete your member profile"
+                copy.deleteTitle
               ) : (
                 <>
-                  {"Good things\n"}
-                  <Text style={styles.heroAccent}>grow together.</Text>
+                  {copy.welcomeStart + "\n"}
+                  <Text style={styles.heroAccent}>{copy.welcomeEnd}</Text>
                 </>
               )
             }
           >
             <Text style={styles.intro}>
-              {deletionIntent
-                ? "Sign in to remove your directory profile and contact details."
-                : "Meet your community, manage your membership, and find the Founder Village workspaces you use."}
+              {deletionIntent ? copy.deletePrompt : copy.welcome}
             </Text>
             {notice !== "" && <Notice>{notice}</Notice>}
-            <ErrorMessage message={error} />
+            <ErrorMessage message={error && copy[error]} />
             {!configured && (
-              <Text style={styles.small}>
-                Sign-in is unavailable in this environment.
-              </Text>
+              <Text style={styles.small}>{copy.signInUnavailable}</Text>
             )}
             <View style={styles.wrapRow}>
               <Button
                 label={
                   deletionIntent
-                    ? "Sign in to continue"
+                    ? copy.signInToContinue
                     : screen !== "home"
-                      ? "Sign in"
-                      : "Create free account"
+                      ? copy.signIn
+                      : copy.createAccount
                 }
                 onPress={() =>
                   void login(screen === "home" ? "profile" : screen)
@@ -394,30 +534,41 @@ function allowsNavigation(access: WorkspaceAccess) {
 
 function SignedIn({
   config,
-  session,
   screen,
   navigate,
-  expire,
+  authorize,
   leave,
   deletionIntent,
   returning,
   compact,
   wide,
+  language,
+  setLanguage,
+  connect,
+  linkFailed,
+  linkRevision,
+  signingIn,
 }: {
   config: RuntimeConfig;
-  session: BrowserSession;
   screen: Screen;
   navigate: Navigate;
-  expire: () => void;
+  authorize: AuthorizedRequest;
   leave: (notice?: string) => Promise<void>;
   deletionIntent: boolean;
   returning: boolean;
   compact: boolean;
   wide: boolean;
+  language: Locale;
+  setLanguage: (locale: Locale) => void;
+  connect: (provider: MemberProvider) => void;
+  linkFailed: boolean;
+  linkRevision: number;
+  signingIn: boolean;
 }) {
+  const copy = memberCopy[language];
   const send = useMemo(
-    () => createRequester(config, session, expire),
-    [config, session, expire],
+    () => createRequester(config, authorize),
+    [config, authorize],
   );
   const client = useMemo(() => workspaceApi(send), [send]);
   const deliveries = useResource(
@@ -431,7 +582,7 @@ function SignedIn({
   const sections: Screen[] = ["home", "directory", "membership"];
   if (allowsNavigation(deliveries)) sections.push("deliveries");
   if (allowsNavigation(teams)) sections.push("engineering", "chats");
-  sections.push("profile");
+  sections.push("profile", "settings");
 
   return (
     <>
@@ -439,13 +590,19 @@ function SignedIn({
         sections={sections}
         screen={screen}
         navigate={navigate}
-        sessionAction={{ label: "Sign out", run: () => void leave() }}
+        language={language}
+        setLanguage={setLanguage}
+        sessionAction={{
+          label: copy.signOut,
+          disabled: signingIn,
+          run: () => void leave(),
+        }}
       />
       <View role="main" style={styles.scroll}>
         <Suspense
           fallback={
             <View style={styles.center}>
-              <Loading>Opening {screenNames[screen].toLowerCase()}…</Loading>
+              <Loading>{copy.openingScreen(copy.nav[screen])}</Loading>
             </View>
           }
         >
@@ -455,6 +612,17 @@ function SignedIn({
               wide={wide}
               compact={compact}
               navigate={navigate}
+            />
+          ) : screen === "settings" ? (
+            <AccountSettings
+              key={linkRevision}
+              config={config}
+              authorize={authorize}
+              connect={connect}
+              busy={signingIn}
+              linkFailed={linkFailed}
+              compact={compact}
+              copy={copy}
             />
           ) : screen === "deliveries" ? (
             <WorkspaceGate
@@ -658,7 +826,9 @@ function Home({
       />
       <View style={styles.featureCards}>
         {sections
-          .filter((id) => id !== "home" && id !== "profile")
+          .filter(
+            (id) => id !== "home" && id !== "profile" && id !== "settings",
+          )
           .map((id) => (
             <Pressable
               key={id}

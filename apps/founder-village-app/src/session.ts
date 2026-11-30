@@ -1,12 +1,15 @@
 import {
   beginSignIn,
-  clearSession,
+  clearSignIn,
   completeSignIn,
+  createSessionStore,
   hasOidc,
-  loadSession,
   parseRuntimeConfig,
+  readBrowserSession,
   runtimeConfig,
+  writeBrowserSession,
   uuid,
+  type AuthOptions,
   type BrowserSession,
   type RuntimeConfig,
 } from "@founder-village/frontend-platform";
@@ -14,6 +17,12 @@ import { screenPaths, type Screen } from "./screens";
 
 const returnPath = "founder-village-app.auth-return.v1";
 const deletionPath = "/account/delete";
+const checkoutPath = "/membership?checkout=return";
+const sessions = createSessionStore({
+  read: readBrowserSession,
+  write: writeBrowserSession,
+});
+export const currentSession = sessions.current;
 
 export { uuid as newRequestKey };
 
@@ -35,8 +44,13 @@ export function getConfig() {
 function requestedPath() {
   if (window.location.pathname !== "/auth/callback")
     return window.location.pathname;
+  return callbackReturn().split("?")[0];
+}
+
+function callbackReturn() {
   const saved = sessionStorage.getItem(returnPath);
   return saved === deletionPath ||
+    saved === checkoutPath ||
     Object.values(screenPaths).some((path) => path === saved)
     ? saved!
     : "/";
@@ -73,24 +87,47 @@ export function writeScreen(screen: Screen) {
 }
 
 export function checkoutReturned() {
+  if (window.location.pathname === "/auth/callback")
+    return callbackReturn() === checkoutPath;
   return (
     new URLSearchParams(window.location.search).get("checkout") === "return"
   );
 }
 
-export async function restoreSession(config: RuntimeConfig) {
+async function restore(config: RuntimeConfig) {
+  try {
+    return await sessions.current(config);
+  } catch {
+    return sessions.read();
+  } // A provider outage can be retried by the next request.
+}
+
+export async function restoreSession(
+  config: RuntimeConfig,
+  locale: AuthOptions["locale"],
+) {
   if (window.location.pathname === "/auth/sign-in") {
     // Consume the entry URL so Back and a declined request return to the app.
     window.history.replaceState({}, "", "/");
-    return loadSession() ?? signIn(config, "home");
+    return {
+      session:
+        (await restore(config)) ?? (await signIn(config, "home", { locale })),
+    };
   }
-  if (window.location.pathname !== "/auth/callback") return loadSession();
-  const next = requestedPath();
+  if (window.location.pathname !== "/auth/callback")
+    return { session: await restore(config) };
+  const next = callbackReturn();
   try {
-    if (new URLSearchParams(window.location.search).has("error"))
-      throw new Error("Sign-in was canceled or declined.");
-    return await completeSignIn(config);
+    const session = await completeSignIn(config, undefined, false);
+    if (session) await sessions.replace(session);
+    return { session };
+  } catch (error) {
+    if (next !== screenPaths.settings) throw error;
+    const session = await restore(config);
+    if (!session) throw error;
+    return { session, linkFailed: true };
   } finally {
+    clearSignIn();
     sessionStorage.removeItem(returnPath);
     window.history.replaceState({}, "", next);
   }
@@ -99,18 +136,26 @@ export async function restoreSession(config: RuntimeConfig) {
 export async function signIn(
   config: RuntimeConfig,
   screen: Screen,
+  options: AuthOptions,
 ): Promise<BrowserSession | undefined> {
   sessionStorage.setItem(
     returnPath,
-    showDeletion() ? deletionPath : screenPaths[screen],
+    options.link
+      ? screenPaths.settings
+      : showDeletion()
+        ? deletionPath
+        : screen === "membership" && checkoutReturned()
+          ? checkoutPath
+          : screenPaths[screen],
   );
-  await beginSignIn(config);
+  await beginSignIn(config, options);
   return undefined;
 }
 
-export async function signOut() {
-  clearSession();
+export async function signOut(config?: RuntimeConfig) {
+  clearSignIn();
   sessionStorage.removeItem(returnPath);
+  await sessions.end(config);
 }
 
 export function canSignIn(config: RuntimeConfig) {

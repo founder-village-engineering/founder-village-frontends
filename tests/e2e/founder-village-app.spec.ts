@@ -49,7 +49,7 @@ test("the public sign-in entry starts PKCE and an existing member returns home",
   });
   await page.goto("/auth/sign-in");
   await expect(
-    page.getByText("Sign-in could not be completed. Try again."),
+    page.getByText("Não foi possível entrar. Tente novamente."),
   ).toBeVisible();
   await expect(page).toHaveURL(origin + "/");
 
@@ -240,6 +240,7 @@ test("free enrollment, premium status, deliveries, engineering, and private chat
   });
 
   await page.goto("/");
+  await page.getByRole("button", { name: "English", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: /Good things grow together/i }),
   ).toBeVisible();
@@ -334,6 +335,130 @@ test("free enrollment, premium status, deliveries, engineering, and private chat
   ).toBe(true);
 });
 
+test("renews an expired member session and links a wallet without switching accounts", async ({
+  page,
+}) => {
+  const issuer = "https://identity.example.test/realms/founder-village";
+  const protocol = issuer + "/protocol/openid-connect";
+  const clientId = "fv-member";
+  const access = (sub: string) =>
+    `fixture.${Buffer.from(JSON.stringify({ sub, id: randomUUID() })).toString("base64url")}.signature`;
+  const owner = randomUUID();
+  const expired = access(owner);
+  let active = expired;
+  let refreshExchanges = 0;
+  let linked = false;
+  await page.route("**/runtime-config.js", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `window.__FOUNDER_VILLAGE_CONFIG__ = ${JSON.stringify({ apiOrigin: "https://api.fv", authorizationEndpoint: protocol + "/auth", tokenEndpoint: protocol + "/token", clientId })};`,
+    }),
+  );
+  await page.addInitScript(
+    (session) => {
+      if (sessionStorage.getItem("synthetic-initialized")) return;
+      sessionStorage.setItem("synthetic-initialized", "true");
+      sessionStorage.setItem(
+        "founder-village.session.v1",
+        JSON.stringify(session),
+      );
+    },
+    {
+      accessToken: expired,
+      expiresAt: Date.now() - 1_000,
+      refresh: {
+        value: randomUUID(),
+        tokenEndpoint: protocol + "/token",
+        clientId,
+      },
+    },
+  );
+  await page.route(protocol + "/token", (route) => {
+    const request = new URLSearchParams(route.request().postData() ?? "");
+    expect(request.get("client_id")).toBe(clientId);
+    let issued: string;
+    if (request.get("grant_type") === "refresh_token") {
+      refreshExchanges++;
+      expect(request.get("refresh_token")).toBeTruthy();
+      active = issued = access(owner);
+    } else if (request.get("code") === "synthetic-solana-link") {
+      linked = true;
+      active = issued = access(owner);
+    } else {
+      expect(request.get("code")).toBe("synthetic-google-other-user");
+      issued = access(randomUUID());
+    }
+    return route.fulfill({
+      json: {
+        access_token: issued,
+        refresh_token: randomUUID(),
+        expires_in: 300,
+      },
+    });
+  });
+  await page.route(protocol + "/auth?*", (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const action = query.get("kc_action");
+    expect(["idp_link:solana", "idp_link:google"]).toContain(action);
+    expect(query.get("code_challenge_method")).toBe("S256");
+    expect(query.get("ui_locales")).toBe("en");
+    const callback = new URL(origin + "/auth/callback");
+    callback.search = new URLSearchParams({
+      state: query.get("state")!,
+      kc_action_status: "success",
+      code:
+        action === "idp_link:solana"
+          ? "synthetic-solana-link"
+          : "synthetic-google-other-user",
+    }).toString();
+    return route.fulfill({ status: 302, headers: { location: callback.href } });
+  });
+  await page.route(issuer + "/account/linked-accounts", (route) => {
+    expect(route.request().headers().authorization).toBe(`Bearer ${active}`);
+    return route.fulfill({
+      json: [
+        {
+          providerAlias: "solana",
+          connected: linked,
+        },
+        { providerAlias: "google", connected: false },
+      ],
+    });
+  });
+  await page.route("https://api.fv/v1/**", (route) => {
+    expect(route.request().headers().authorization).toBe(`Bearer ${active}`);
+    return route.fulfill({ json: [] });
+  });
+  await page.goto("/settings");
+  await expect(
+    page.getByRole("heading", { name: "Métodos de acesso", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("lang", "pt-BR");
+  expect(refreshExchanges).toBe(1);
+  await page
+    .getByRole("button", { name: "English", exact: true })
+    .press("Enter");
+  await page
+    .getByRole("button", { name: "Connect a Solana wallet", exact: true })
+    .click();
+  await expect(page).toHaveURL(origin + "/settings");
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  await page
+    .getByRole("button", { name: "Connect Google", exact: true })
+    .click();
+  await expect(page.getByRole("alert")).toContainText(
+    "We could not connect that sign-in method",
+  );
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Sign-in methods", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+  expect(refreshExchanges).toBe(1);
+});
+
 test("members without a team see an access message on a bookmarked engineering page", async ({
   page,
 }) => {
@@ -352,6 +477,7 @@ test("members without a team see an access message on a bookmarked engineering p
     await route.fulfill({ json: [] });
   });
   await page.goto("/engineering");
+  await page.getByRole("button", { name: "English", exact: true }).click();
   await expect(
     page.getByText("This area is for internal team members.", { exact: false }),
   ).toBeVisible();

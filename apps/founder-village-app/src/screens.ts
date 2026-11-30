@@ -6,6 +6,7 @@ export const screenPaths = {
   engineering: "/engineering",
   chats: "/bot-chats",
   profile: "/profile",
+  settings: "/settings",
 } as const;
 
 export type Screen = keyof typeof screenPaths;
@@ -18,4 +19,5 @@ export const screenNames: Record<Screen, string> = {
   engineering: "Engineering",
   chats: "Bot chats",
   profile: "Profile",
+  settings: "Settings",
 };

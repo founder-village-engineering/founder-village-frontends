@@ -21,8 +21,7 @@ import {
 
 export function createRequester(
   config: RuntimeConfig,
-  session: BrowserSession,
-  expired: () => void,
+  authorize: AuthorizedRequest,
 ): (
   path: string,
   request: Omit<RuntimeRequest, "session">,
@@ -30,26 +29,18 @@ export function createRequester(
   const fetchTransport: typeof fetch = (input, init) =>
     globalThis.fetch(input instanceof URL ? input.href : input, init);
 
-  return async (path, request) => {
-    try {
-      return await runtimeJson(
-        config,
-        path,
-        { ...request, session },
-        fetchTransport,
-      );
-    } catch (error) {
-      if (
-        !request.signal?.aborted &&
-        error instanceof RuntimeRequestError &&
-        error.status === 401
-      )
-        expired();
-      throw error;
-    }
-  };
+  return (path, request) =>
+    authorize(
+      (session) =>
+        runtimeJson(config, path, { ...request, session }, fetchTransport),
+      request.signal,
+    );
 }
 
+export type AuthorizedRequest = <T>(
+  work: (session: BrowserSession) => Promise<T>,
+  signal?: AbortSignal,
+) => Promise<T>;
 export type Requester = ReturnType<typeof createRequester>;
 
 export function memberApi(send: Requester) {
