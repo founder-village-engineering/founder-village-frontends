@@ -23,6 +23,55 @@ async function navigate(page: Page, section: string) {
     .click();
 }
 
+async function configureTestIdentity(page: Page) {
+  await page.route("**/runtime-config.js", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: 'window.__FOUNDER_VILLAGE_CONFIG__ = {apiOrigin:"https://api.fv",authorizationEndpoint:"https://identity.example.test/authorize",tokenEndpoint:"https://identity.example.test/token",clientId:"fixture-app"};',
+    }),
+  );
+}
+
+test("the public sign-in entry starts PKCE and an existing member returns home", async ({
+  page,
+}) => {
+  await configureTestIdentity(page);
+  let authorizations = 0;
+  await page.route("https://identity.example.test/authorize?*", (route) => {
+    authorizations++;
+    const query = new URL(route.request().url()).searchParams;
+    expect(query.get("redirect_uri")).toBe(origin + "/auth/callback");
+    expect(query.get("code_challenge_method")).toBe("S256");
+    return route.fulfill({
+      status: 302,
+      headers: { location: origin + "/auth/callback?error=access_denied" },
+    });
+  });
+  await page.goto("/auth/sign-in");
+  await expect(
+    page.getByText("Sign-in could not be completed. Try again."),
+  ).toBeVisible();
+  await expect(page).toHaveURL(origin + "/");
+
+  await page.evaluate(
+    (accessToken) =>
+      sessionStorage.setItem(
+        "founder-village.session.v1",
+        JSON.stringify({ accessToken, expiresAt: Date.now() + 900_000 }),
+      ),
+    randomUUID(),
+  );
+  await page.route("https://api.fv/v1/**", (route) =>
+    route.fulfill({ json: [] }),
+  );
+  await page.goto("/auth/sign-in");
+  await expect(
+    page.getByRole("heading", { name: /Welcome to the Village/i }),
+  ).toBeVisible();
+  await expect(page).toHaveURL(origin + "/");
+  expect(authorizations).toBe(1);
+});
+
 test("free enrollment, premium status, deliveries, engineering, and private chats share one session", async ({
   page,
 }) => {
@@ -46,12 +95,7 @@ test("free enrollment, premium status, deliveries, engineering, and private chat
   };
   const bots = [bot];
 
-  await page.route("**/runtime-config.js", (route) =>
-    route.fulfill({
-      contentType: "text/javascript",
-      body: 'window.__FOUNDER_VILLAGE_CONFIG__ = {apiOrigin:"https://api.fv",authorizationEndpoint:"https://identity.example.test/authorize",tokenEndpoint:"https://identity.example.test/token",clientId:"fixture-app"};',
-    }),
-  );
+  await configureTestIdentity(page);
   await page.route("https://identity.example.test/authorize?*", (route) => {
     const query = new URL(route.request().url()).searchParams;
     expect(query.get("redirect_uri")).toBe(`${origin}/auth/callback`);

@@ -79,6 +79,11 @@ export function checkoutReturned() {
 }
 
 export async function restoreSession(config: RuntimeConfig) {
+  if (window.location.pathname === "/auth/sign-in") {
+    // Consume the entry URL so Back and a declined request return to the app.
+    window.history.replaceState({}, "", "/");
+    return loadSession() ?? signIn(config, "home");
+  }
   if (window.location.pathname !== "/auth/callback") return loadSession();
   const next = requestedPath();
   try {

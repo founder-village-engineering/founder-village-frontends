@@ -1,12 +1,52 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chromium, type Browser } from "@playwright/test";
-import { parseRuntimeConfig } from "../packages/frontend-platform/src/config.ts";
+import { chromium, type Browser, type Page } from "@playwright/test";
+import {
+  parseRuntimeConfig,
+  type RuntimeConfig,
+} from "../packages/frontend-platform/src/config.ts";
 import { customOrigins, loadApp, type LoadedApp } from "./manifest.ts";
 import { verifyOrigin } from "./pages.ts";
 
-const issuer = "https://id.foundervillage.org/realms/founder-village";
+const issuer = "https://auth.foundervillage.org/realms/founder-village";
 const protocol = issuer + "/protocol/openid-connect";
+
+async function verifySignIn(
+  page: Page,
+  origin: string,
+  settings: RuntimeConfig,
+) {
+  await page.waitForURL(
+    (url) => url.origin + url.pathname === settings.authorizationEndpoint,
+  );
+  const params = new URL(page.url()).searchParams;
+  const callback = origin + "/auth/callback";
+  assert.equal(params.get("redirect_uri"), callback);
+  assert.equal(params.get("client_id"), settings.clientId);
+  assert.equal(params.get("audience"), settings.audience);
+  assert.equal(params.get("response_type"), "code");
+  assert.equal(params.get("code_challenge_method"), "S256");
+  const form = page.locator("form#kc-form-login");
+  await form.locator("#username").waitFor({ state: "visible" });
+  await form.locator("#password").waitFor({ state: "visible" });
+  const action = await form.getAttribute("action");
+  assert.ok(action);
+  assert.equal(new URL(action).origin, new URL(issuer).origin);
+
+  // Read the originating app tab’s PKCE transaction before any callback runs.
+  await page.goto(origin, { waitUntil: "domcontentloaded" });
+  assert.equal(new URL(page.url()).origin, origin);
+  const txn = await page.evaluate(() =>
+    JSON.parse(sessionStorage.getItem("founder-village.oidc.v1") ?? "null"),
+  );
+  assert.ok(txn && txn.state && /^[A-Za-z0-9_-]{43,128}$/.test(txn.verifier));
+  assert.equal(txn.redirectUri, callback);
+  assert.equal(txn.state, params.get("state"));
+  assert.equal(
+    createHash("sha256").update(txn.verifier).digest("base64url"),
+    params.get("code_challenge"),
+  );
+}
 
 async function check(
   browser: Browser,
@@ -58,36 +98,13 @@ async function check(
 
     phase = "member sign-in and Keycloak login form";
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await page.waitForURL(
-      (url) => url.origin + url.pathname === settings.authorizationEndpoint,
-    );
-    const params = new URL(page.url()).searchParams;
-    const callback = origin + "/auth/callback";
-    assert.equal(params.get("redirect_uri"), callback);
-    assert.equal(params.get("client_id"), settings.clientId);
-    assert.equal(params.get("audience"), settings.audience);
-    assert.equal(params.get("response_type"), "code");
-    assert.equal(params.get("code_challenge_method"), "S256");
-    const form = page.locator("form#kc-form-login");
-    await form.locator("#username").waitFor({ state: "visible" });
-    await form.locator("#password").waitFor({ state: "visible" });
-    const action = await form.getAttribute("action");
-    assert.ok(action);
-    assert.equal(new URL(action).origin, new URL(issuer).origin);
+    await verifySignIn(page, origin, settings);
 
-    phase = "browser-generated state and S256 challenge";
-    await page.goBack({ waitUntil: "domcontentloaded" });
-    assert.equal(new URL(page.url()).origin, origin);
-    const txn = await page.evaluate(() =>
-      JSON.parse(sessionStorage.getItem("founder-village.oidc.v1") ?? "null"),
-    );
-    assert.ok(txn && txn.state && /^[A-Za-z0-9_-]{43,128}$/.test(txn.verifier));
-    assert.equal(txn.redirectUri, callback);
-    assert.equal(txn.state, params.get("state"));
-    assert.equal(
-      createHash("sha256").update(txn.verifier).digest("base64url"),
-      params.get("code_challenge"),
-    );
+    if (origin === "https://foundervillage.org") {
+      phase = "direct auth hostname and member PKCE";
+      await page.goto(new URL(issuer).origin, { waitUntil: "commit" });
+      await verifySignIn(page, origin, settings);
+    }
     console.log(
       `Verified public member sign-in, S256 PKCE and anonymous API on ${origin} at ${revision}.`,
     );
