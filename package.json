@@ -23,6 +23,7 @@
     "pages:plan": "tsx scripts/pages.ts plan --app founder-village-app",
     "pages:provision": "tsx scripts/pages.ts provision --app founder-village-app",
     "pages:deploy": "tsx scripts/pages.ts deploy --app founder-village-app",
+    "pages:browser": "tsx scripts/pages-browser.ts",
     "pages:verify": "tsx scripts/pages.ts verify --app founder-village-app",
     "format:check": "prettier --check .",
     "format": "prettier --write .",

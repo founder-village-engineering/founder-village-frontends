@@ -990,7 +990,7 @@ async function verifyRuntime(
   );
 }
 
-async function verifyOrigin(
+export async function verifyOrigin(
   app: LoadedApp,
   origin: string,
   expected?: Release,

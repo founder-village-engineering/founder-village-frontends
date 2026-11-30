@@ -51,6 +51,8 @@ node scripts/pages-autodeploy.ts watch "$(git ls-remote --refs origin refs/heads
 
 Use `npm run pages -- verify --app <slug> --production` from the frontend revision you deployed. It verifies the serving revision, deployed public configuration, SPA callback, required headers, and entry script on every origin, plus public runtime readiness. Deploy waits up to three minutes for alias activation. Rerun `verify` after Cloudflare finishes pending DNS or TLS activation.
 
+Run `npm run pages:browser -- <full-frontend-commit>` with Playwright Chromium installed to check both production apexes in fresh browser sessions. It checks the release and configuration digests, confirms anonymous member, delivery and team requests return HTTP 401, and follows **Sign in** to the Keycloak login form. It validates the app-generated state, callback and S256 PKCE challenge without entering credentials.
+
 Run the frontend checks on the Mac with `npm run check:local`. For a release, set the public `FV_*` configuration and serving revision before invoking the scoped uploader from this checkout. The same verified input can wrap the runtime checkout's `npm run frontend:production` command. The Mac builds the static files for Pages Direct Upload. [Cloudflare Direct Upload](https://developers.cloudflare.com/pages/get-started/direct-upload/)
 
 ```sh
