@@ -170,6 +170,40 @@ it("requires an exact Direct Upload project for each Pages hostname", async () =
   );
 });
 
+it("reads every Pages custom-domain page within the API's 25-domain limit", async () => {
+  const { manifest } = await loadApp("founder-village-app");
+  const provider = new PagesDomains(manifest, {
+    account: "a".repeat(32),
+    token: randomUUID(),
+  });
+  const domains = [
+    { name: "founderhaus.org", status: "active" },
+    ...Array.from({ length: 24 }, (_, i) => ({
+      name: `alias-${i}.example.test`,
+      status: "active",
+    })),
+    { name: "foundervillage.org", status: "active" },
+  ];
+  const pages: number[] = [];
+  vi.stubGlobal("fetch", async (input: string, options: RequestInit) => {
+    const url = new URL(input);
+    expect(options.method).toBe("GET");
+    expect(url.pathname).toMatch(
+      /\/pages\/projects\/founder-village-app\/domains$/,
+    );
+    expect(url.searchParams.get("per_page")).toBe("25");
+    const page = Number(url.searchParams.get("page"));
+    pages.push(page);
+    return Response.json({
+      success: true,
+      result: domains.slice((page - 1) * 25, page * 25),
+      result_info: { page, total_pages: 2 },
+    });
+  });
+  await expect(provider.active()).resolves.toBe(true);
+  expect(pages).toEqual([1, 2]);
+});
+
 it("requires both production apexes to belong to the selected Pages account before mutation", async () => {
   const { manifest } = await loadApp("founder-village-app");
   expect(customOrigins(manifest)).toEqual([

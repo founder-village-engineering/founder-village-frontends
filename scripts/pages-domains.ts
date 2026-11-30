@@ -21,10 +21,16 @@ const projectSchema = z.object({
   canonical_deployment: z.object({ id: z.string().min(1) }).nullish(),
 });
 const domainSchema = z.object({ name: z.string(), status: z.string() });
+const domainPageSize = 25;
 const envelopeSchema = z.object({
   success: z.boolean(),
   result: z.unknown(),
-  result_info: z.object({ total_pages: z.number().optional() }).optional(),
+  result_info: z
+    .object({
+      page: z.number().int().positive().optional(),
+      total_pages: z.number().int().nonnegative().optional(),
+    })
+    .optional(),
 });
 
 type DnsRecord = z.infer<typeof recordSchema>;
@@ -96,12 +102,12 @@ export class PagesDomains {
     return `/accounts/${this.accountId}/pages/projects/${name}`;
   }
 
-  private async request<T>(
+  private async requestPage<T>(
     path: string,
     schema: z.ZodType<T>,
     operation: string,
     body?: object,
-  ): Promise<T> {
+  ) {
     let response: Response;
     try {
       response = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
@@ -128,16 +134,26 @@ export class PagesDomains {
       throw new Error(
         `Cloudflare returned an unsuccessful response while attempting to ${operation}`,
       );
-    if ((result.data.result_info?.total_pages ?? 1) > 1)
-      throw new Error(
-        `Cloudflare returned an incomplete inventory while attempting to ${operation}`,
-      );
     const parsed = schema.safeParse(result.data.result);
     if (!parsed.success)
       throw new Error(
         `Cloudflare returned an invalid response while attempting to ${operation}`,
       );
-    return parsed.data;
+    return { data: parsed.data, info: result.data.result_info };
+  }
+
+  private async request<T>(
+    path: string,
+    schema: z.ZodType<T>,
+    operation: string,
+    body?: object,
+  ): Promise<T> {
+    const { data, info } = await this.requestPage(path, schema, operation, body);
+    if ((info?.total_pages ?? 1) > 1)
+      throw new Error(
+        `Cloudflare returned an incomplete inventory while attempting to ${operation}`,
+      );
+    return data;
   }
 
   async verifyProject(target: PagesTarget): Promise<{ deployed: boolean }> {
@@ -202,11 +218,26 @@ export class PagesDomains {
   }
 
   private async domains() {
-    return this.request(
-      `${this.projectPath()}/domains?per_page=100`,
-      z.array(domainSchema),
-      "read Pages custom domains",
-    );
+    const domains: z.infer<typeof domainSchema>[] = [];
+    let totalPages: number | undefined;
+    for (let page = 1; ; page++) {
+      const { data, info } = await this.requestPage(
+        `${this.projectPath()}/domains?page=${page}&per_page=${domainPageSize}`,
+        z.array(domainSchema),
+        "read Pages custom domains",
+      );
+      if (
+        info?.page !== page ||
+        info.total_pages === undefined ||
+        (totalPages !== undefined && info.total_pages !== totalPages)
+      )
+        throw new Error(
+          "Cloudflare returned inconsistent Pages domain pagination",
+        );
+      totalPages = info.total_pages;
+      domains.push(...data);
+      if (page >= totalPages) return domains;
+    }
   }
 
   async attach(): Promise<void> {
