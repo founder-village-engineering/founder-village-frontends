@@ -43,6 +43,10 @@ npm run dev:app
 
 The checked-in local `runtime-config.js` points to `https://api.fv`. Production release replaces it with explicitly supplied public runtime/OIDC values.
 
+## Google OAuth
+
+Use `npm run google:oauth -- --help` to plan a Sign in with Google registration, create or verify its Google Cloud project via `gcloud`, and check the Google Auth Platform credential download. [Google OAuth setup](docs/google-oauth.md)
+
 ## Secret checks
 
 Install Gitleaks 8.30.1 or later on `PATH`. In a checkout without custom hooks, enable the tracked hooks with `git config --local core.hooksPath .githooks`. If you already have hooks, add `node scripts/security-scan.ts --staged` to pre-commit and `node scripts/security-scan.ts --message "$1"` to commit-msg.

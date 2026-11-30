@@ -18,6 +18,7 @@
     "test:e2e": "playwright test",
     "contracts:check": "tsx scripts/check-contract-snapshots.ts",
     "contracts:workspace": "node --import tsx ../founder-village-runtime/scripts/sync-frontend-contracts.ts --check --frontends-root .",
+    "google:oauth": "tsx scripts/google-oauth.ts",
     "pages": "tsx scripts/pages.ts",
     "pages:plan": "tsx scripts/pages.ts plan --app founder-village-app",
     "pages:provision": "tsx scripts/pages.ts provision --app founder-village-app",
