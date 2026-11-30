@@ -32,6 +32,7 @@ import {
   type PagesTarget,
 } from "./manifest.ts";
 import { PagesDomains, verifyPagesProject } from "./pages-domains.ts";
+import { probeTokenEndpoint } from "./token-endpoint.ts";
 
 const execute = promisify(execFile);
 const wrangler = resolve(repositoryRoot, "node_modules/.bin/wrangler");
@@ -905,17 +906,17 @@ async function verifyTokenOrigins(
   const origins = productionOrigins(app.manifest);
   await Promise.all(
     origins.map(async (origin) => {
-      const response = await publicRequest(tokenEndpoint, {
-        method: "POST",
-        headers: { origin },
-        body: new URLSearchParams({
+      const response = await probeTokenEndpoint(
+        tokenEndpoint,
+        origin,
+        new URLSearchParams({
           grant_type: "authorization_code",
           code: randomBytes(32).toString("base64url"),
           code_verifier: randomBytes(32).toString("base64url"),
           client_id: clientId,
           redirect_uri: `${origin}/auth/callback`,
         }),
-      }).catch(() => {
+      ).catch(() => {
         throw new Error(
           `could not reach the OIDC token endpoint for ${origin}`,
         );
